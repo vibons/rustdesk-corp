@@ -306,8 +306,15 @@ jobs:
           gen = 'if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")\n  set(aom_target_cpu "-DAOM_TARGET_CPU=generic")\nendif()\n'
           if 'AOM_TARGET_CPU=generic")\nendif()' not in c.split('if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm"', 1)[-1]:
             c = c.replace('if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm"', gen + 'if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm"', 1)
-          c = c.replace('vcpkg_find_acquire_program(NASM)', '# nasm disabled for x86')
-          c = c.replace('vcpkg_find_acquire_program(PERL)', '# perl disabled for x86')
+          for tool, var in [('NASM', 'NASM'), ('PERL', 'PERL')]:
+            c = c.replace('vcpkg_find_acquire_program(%s)' % tool, '# %s disabled for x86' % tool)
+            c = c.replace('get_filename_component(%s_EXE_PATH ${%s} DIRECTORY)' % (var, var),
+                          '# get_filename_component disabled for x86')
+            c = c.replace('vcpkg_add_to_path(${%s_EXE_PATH})' % var,
+                          '# vcpkg_add_to_path disabled for x86')
+          c = c.replace('get_filename_component(PERL_PATH ${PERL} DIRECTORY)',
+                        '# get_filename_component disabled for x86')
+          c = c.replace('vcpkg_add_to_path(${PERL_PATH})', '# vcpkg_add_to_path disabled for x86')
           open(q, 'w', encoding='utf-8').write(c)
           print('aom generic-x86 patch:', '-DAOM_TARGET_CPU=generic' in c and 'vcpkg_find_acquire_program(NASM)' not in c)
           PY
