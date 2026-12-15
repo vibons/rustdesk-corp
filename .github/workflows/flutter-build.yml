@@ -287,10 +287,35 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: false
 
-      - name: Install vcpkg dependencies (skipped - no native codecs for x86 lite)
+      - name: Limit vcpkg manifest to opus
         shell: bash
         run: |
-          echo "Skip vcpkg: old MSYS2 pkgconf package is gone; lite x86 needs no ffmpeg/AV1."
+          python3 - <<'PY'
+          import json
+          p = 'vcpkg.json'
+          d = json.load(open(p, encoding='utf-8'))
+          d['dependencies'] = [{'name': 'opus', 'host': True}, {'name': 'opus', 'host': False}]
+          json.dump(d, open(p, 'w', encoding='utf-8'), indent=2, ensure_ascii=False)
+          print('vcpkg.json limited to opus only')
+          PY
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet ${{ matrix.job.vcpkg-triplet }} \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+        shell: bash
 
       - name: Build rustdesk
         id: build
