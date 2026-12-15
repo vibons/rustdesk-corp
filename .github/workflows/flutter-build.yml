@@ -346,6 +346,16 @@ jobs:
           fi
         shell: bash
 
+      - name: Ensure unzip available
+        shell: pwsh
+        run: |
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (Test-Path "$gitUsr\unzip.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value $gitUsr
+          } else {
+            choco install unzip -y --no-progress
+          }
+          unzip -v | Select-Object -First 1
       - name: Build rustdesk
         id: build
         shell: bash
