@@ -1,0 +1,377 @@
+name: Build RustDesk 1.3.3 x86 (Sciter) corporate
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload-artifact:
+        type: boolean
+        default: true
+      upload-tag:
+        type: string
+        default: "1.3.3-x86-lite-办公"
+      corp-host:
+        type: string
+        default: "192.168.91.24"
+      corp-key:
+        type: string
+        default: "nJJlHIsuvoqeOcAGXyAM410jVzH4LaRedxf1vGEU3aU="
+      corp-api:
+        type: string
+        default: "http://192.168.91.24:21114"
+      corp-name:
+        type: string
+        default: "RustDesk_Lite_办公"
+      corp-mode:
+        type: string
+        default: "lite"
+
+env:
+  SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+  RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+  MAC_RUST_VERSION: "1.81" # 1.81 is requred for macos, because of https://github.com/yury/cidre requires 1.81
+  CARGO_NDK_VERSION: "3.1.2"
+  SCITER_ARMV7_CMAKE_VERSION: "3.29.7"
+  SCITER_NASM_DEBVERSION: "2.14-1"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  # for arm64 linux because official Dart SDK does not work
+  FLUTTER_ELINUX_VERSION: "3.16.9"
+  TAG_NAME: "${{ inputs.upload-tag }}"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  # vcpkg version: 2024.07.12
+  VCPKG_COMMIT_ID: "1de2026f28ead93ff1773e6e680387643e914ea1"
+  VERSION: "1.3.3"
+  NDK_VERSION: "r27b"
+  #signing keys env variable checks
+  ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
+  MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
+  # To make a custom build with your own servers set the below secret values
+  RS_PUB_KEY: "${{ secrets.RS_PUB_KEY }}"
+  RENDEZVOUS_SERVER: "${{ secrets.RENDEZVOUS_SERVER }}"
+  API_SERVER: "${{ secrets.API_SERVER }}"
+  UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
+  SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}"
+
+
+jobs:
+  build-for-windows-sciter:
+    name: ${{ matrix.job.target }} (${{ matrix.job.os }})
+    runs-on: ${{ matrix.job.os }}
+    # Temporarily disable this action due to additional test is needed.
+    # if: false
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          # - { target: i686-pc-windows-msvc        , os: windows-2022                  }
+          # - { target: x86_64-pc-windows-gnu       , os: windows-2022                  }
+          - {
+              target: i686-pc-windows-msvc,
+              os: windows-2022,
+              arch: x86,
+              vcpkg-triplet: x86-windows-static,
+            }
+          # - { target: aarch64-pc-windows-msvc, os: windows-2022 }
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Inject corporate 1.3.3 config
+        shell: bash
+        env:
+          CORP_HOST: ${{ inputs.corp-host }}
+          CORP_KEY: ${{ inputs.corp-key }}
+          CORP_API: ${{ inputs.corp-api }}
+          CORP_NAME: ${{ inputs.corp-name }}
+          CORP_MODE: ${{ inputs.corp-mode }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          python3 - <<'PY'
+          #!/usr/bin/env python3
+          """Inject corporate config into RustDesk 1.3.3 (x86 / Sciter build).
+          
+          1.3.3 (2024-11) is the last line with a 32-bit Windows build, which uses the
+          Sciter UI (not Flutter). Flutter UI tweaks (heading / password field / title
+          bar) do not apply here. We inject only what matters for a Win7 x86 controllee:
+          
+            * self-hosted ID/relay server + public key + API server (office / MES)
+            * APP_NAME -> custom product name (native window title + IPC pipe name)
+            * HARD_SETTINGS: conn-type=incoming (SOS pure controllee), disable
+              settings/ab/account/installation, no update checks
+            * one-time password: override Config::get_auto_password() with a 6-digit
+              numeric code seeded by this device's RustDesk ID + local date
+              (different machines -> different codes; same machine same day -> same;
+               auto rotates at 00:00 local time)
+          
+          All parameters come from workflow_dispatch inputs via environment variables.
+          Runs in the GitHub Actions Windows job right after checkout.
+          """
+          import os
+          import sys
+          
+          try:
+              sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          except Exception:
+              pass
+          
+          host = os.environ["CORP_HOST"]
+          key = os.environ["CORP_KEY"]
+          api = os.environ["CORP_API"]
+          name = os.environ["CORP_NAME"]
+          mode = os.environ["CORP_MODE"]
+          
+          assert mode == "lite", "1.3.3 build is lite/SOS only, got %s" % mode
+          assert name and not any(ch in name for ch in '\\/:*?"<>|\r\n'), name
+          assert name != "RustDesk"
+          
+          ROOT = os.environ.get("CORP_SRC", ".")
+          
+          
+          def path(p):
+              return os.path.join(ROOT, p)
+          
+          
+          # ---------------------------------------------------------------- config.rs
+          cfgp = path("libs/hbb_common/src/config.rs")
+          s = open(cfgp, encoding="utf-8").read()
+          
+          
+          def rep_all(old, new, minimum=1):
+              global s
+              n = s.count(old)
+              assert n >= minimum, "expected >=%d of %r, got %d" % (minimum, old[:60], n)
+              s = s.replace(old, new)
+          
+          
+          def rep_one(old, new):
+              global s
+              n = s.count(old)
+              assert n == 1, "expected exactly 1 of %r, got %d" % (old[:70], n)
+              s = s.replace(old, new, 1)
+          
+          
+          # 1. self-hosted ID / relay server + public key
+          rep_all("rs-ny.rustdesk.com", host)
+          rep_one("OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=", key)
+          
+          # 2. APP_NAME -> custom name (native title + is_custom_client + IPC pipe)
+          rep_one('RwLock::new("RustDesk".to_owned())',
+                  'RwLock::new("' + name + '".to_owned())')
+          
+          # 3. HARD_SETTINGS: pure controllee (SOS) + no update/install prompts
+          hard = [
+              'm.insert("conn-type".to_string(), "incoming".to_string());',
+              'm.insert("disable-settings".to_string(), "Y".to_string());',
+              'm.insert("disable-ab".to_string(), "Y".to_string());',
+              'm.insert("disable-account".to_string(), "Y".to_string());',
+              'm.insert("disable-installation".to_string(), "Y".to_string());',
+          ]
+          hard_block = (
+              '    pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = {\n'
+              '        let mut m = std::collections::HashMap::new();\n'
+              + '\n'.join('        ' + h for h in hard) + '\n'
+              '        RwLock::new(m)\n'
+              '    };')
+          rep_one('    pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = Default::default();',
+                  hard_block)
+          
+          # 4. update defaults in Config2 + LocalConfig (order differs from 1.5.x)
+          DEFAULTS = '''        for (k, v) in [
+                      ("enable-check-update", "N"),
+                      ("allow-auto-update", "N"),
+                      ("hide-help-cards", "Y"),
+                      ("hide-powered-by-me", "Y"),
+                  ] {
+                      if !config.options.contains_key(k) {
+                          config.options.insert(k.to_string(), v.to_string());
+                          store = true;
+                      }
+                  }
+          '''
+          # Config2 load (already has `let mut store = false;`)
+          rep_one('''    fn load() -> Config2 {
+                  let mut config = Config::load_::<Config2>("2");
+                  let mut store = false;''', '''    fn load() -> Config2 {
+                  let mut config = Config::load_::<Config2>("2");
+                  let mut store = false;
+          ''' + DEFAULTS)
+          # LocalConfig load (simple form -> add store handling)
+          rep_one('''    fn load() -> LocalConfig {
+                  Config::load_::<LocalConfig>("_local")
+              }''', '''    fn load() -> LocalConfig {
+                  let mut config = Config::load_::<LocalConfig>("_local");
+                  let mut store = false;
+          ''' + DEFAULTS + '''        if store { config.store(); }
+                  config
+              }''')
+          
+          # 5. per-device per-day numeric one-time password.
+          # 1.3.3 generates the temporary password via Config::get_auto_password(len)
+          # (password_security.rs calls it). Override the implementation here.
+          old_pw = '''    pub fn get_auto_password(length: usize) -> String {
+                  let mut rng = rand::thread_rng();
+                  (0..length)
+                      .map(|_| CHARS[rng.gen::<usize>() % CHARS.len()])
+                      .collect()
+              }'''
+          new_pw = '''    pub fn get_auto_password(_length: usize) -> String {
+                  // Corporate build: 6-digit numeric code, unique per device, stable per day.
+                  // Seed = this machine's RustDesk ID + local calendar date.
+                  let day = chrono::Local::now().format("%Y%m%d").to_string();
+                  let device = Config::get_id();
+                  let mut h: u64 = 1469598103934665603u64; // FNV-1a offset basis
+                  for b in device.as_bytes() {
+                      h ^= *b as u64;
+                      h = h.wrapping_mul(1099511628211u64);
+                  }
+                  h ^= 0x5A17_C0DE_2026_1119u64;
+                  h = h.wrapping_mul(1099511628211u64);
+                  for b in day.as_bytes() {
+                      h ^= *b as u64;
+                      h = h.wrapping_mul(1099511628211u64);
+                  }
+                  format!("{:06}", (h % 1_000_000) as u32)
+              }'''
+          rep_one(old_pw, new_pw)
+          open(cfgp, "w", encoding="utf-8").write(s)
+          
+          # ---------------------------------------------------------------- common.rs
+          cp = path("src/common.rs")
+          t = open(cp, encoding="utf-8").read()
+          assert t.count("https://admin.rustdesk.com") >= 1
+          open(cp, "w", encoding="utf-8").write(
+              t.replace("https://admin.rustdesk.com", api))
+          
+          # ------------------------------------------------------------------ verify
+          print("CORP mode      =", mode)
+          print("CORP host      =", host)
+          print("CORP api       =", api)
+          print("CORP key       =", key[:8] + "...")
+          print("CORP name      =", ascii(name))
+          for line in s.splitlines():
+              if "pub const RENDEZVOUS_SERVERS" in line or "pub static ref APP_NAME" in line:
+                  print("  " + ascii(line.strip()))
+          print("  conn-type=incoming   :", '"conn-type".to_string(), "incoming"' in s)
+          print("  per-device daily code:", 'Config::get_id()' in s and
+                'chrono::Local::now().format("%Y%m%d")' in s and 'device.as_bytes()' in s)
+          print("  no-update defaults   :", s.count('("enable-check-update", "N")') >= 1)
+          PY
+      - name: Install LLVM and Clang
+        uses: rustdesk-org/install-llvm-action-32bit@master
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly-2023-10-13-${{ matrix.job.target }} # must use nightly here, because of abi_thiscall feature required
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ matrix.job.os }}-sciter
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet ${{ matrix.job.vcpkg-triplet }} \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+        shell: bash
+
+      - name: Build rustdesk
+        id: build
+        shell: bash
+        run: |
+          python3 res/inline-sciter.py
+          # Patch sciter x86
+          sed -i 's/branch = "dyn"/branch = "dyn_x86"/g' ./Cargo.toml
+          cargo build --features inline,vram,hwcodec --release --bins
+          mkdir -p ./Release
+          mv ./target/release/rustdesk.exe ./Release/rustdesk.exe
+          curl -LJ -o ./Release/sciter.dll https://github.com/c-smile/sciter-sdk/raw/master/bin.win/x32/sciter.dll
+          echo "output_folder=./Release" >> $GITHUB_OUTPUT
+          curl -LJ -o ./usbmmidd_v2.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
+          unzip usbmmidd_v2.zip
+          # Do not remove x64 files, because the user may run the 32bit version on a 64bit system.
+          # Do not remove ./usbmmidd_v2/deviceinstaller64.exe, as x86 exe cannot install and uninstall drivers when running on x64,
+          # we need the x64 exe to install and uninstall the driver.
+          rm -rf ./usbmmidd_v2/deviceinstaller.exe ./usbmmidd_v2/usbmmidd.bat
+          mv ./usbmmidd_v2 ./Release || true
+
+      - name: find Runner.res
+        # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
+        # Runner.rc does not contain actual version, but Runner.res does
+        continue-on-error: true
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res");
+          if [ "$runner_res" == "" ]; then
+            echo "Runner.res: not found";
+          else
+            echo "Runner.res: $runner_res";
+            cp $runner_res ./libs/portable/Runner.res;
+            echo "list ./libs/portable/Runner.res";
+            ls -l ./libs/portable/Runner.res;
+          fi
+
+      - name: Sign rustdesk files
+        if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != ''
+        shell: bash
+        run: |
+          pip3 install requests argparse
+          BASE_URL=${{ secrets.SIGN_BASE_URL }} SECRET_KEY=${{ secrets.SIGN_SECRET_KEY }} python3 res/job.py sign_files ./Release/
+
+      - name: Build self-extracted executable
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../Release/ -o . -e ../../Release/rustdesk.exe
+          popd
+          mkdir -p ./SignOutput
+          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}-sciter.exe
+
+      - name: Sign rustdesk self-extracted file
+        if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != ''
+        shell: bash
+        run: |
+          BASE_URL=${{ secrets.SIGN_BASE_URL }} SECRET_KEY=${{ secrets.SIGN_SECRET_KEY }} python3 res/job.py sign_files ./SignOutput/
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v1
+        if: env.UPLOAD_ARTIFACT == 'true'
+        with:
+          prerelease: true
+          tag_name: ${{ env.TAG_NAME }}
+          files: |
+            ./SignOutput/rustdesk-*.exe
+
