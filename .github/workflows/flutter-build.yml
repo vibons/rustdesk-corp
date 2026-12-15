@@ -287,16 +287,17 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: false
 
-      - name: Limit vcpkg manifest to opus
+      - name: Limit vcpkg manifest to codec headers
         shell: bash
         run: |
           python3 - <<'PY'
           import json
           p = 'vcpkg.json'
           d = json.load(open(p, encoding='utf-8'))
-          d['dependencies'] = [{'name': 'opus', 'host': True}, {'name': 'opus', 'host': False}]
+          ports = ['opus', 'libvpx', 'libyuv', 'aom']
+          d['dependencies'] = [{'name': x, 'host': h} for x in ports for h in (True, False)]
           json.dump(d, open(p, 'w', encoding='utf-8'), indent=2, ensure_ascii=False)
-          print('vcpkg.json limited to opus only')
+          print('vcpkg.json limited to ' + ', '.join(ports))
           PY
       - name: Install vcpkg dependencies
         env:
