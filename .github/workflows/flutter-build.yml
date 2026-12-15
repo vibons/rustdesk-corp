@@ -533,18 +533,16 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value 'LIBCLANG_PATH=C:\Program Files\LLVM\bin'
           & 'C:\Program Files\LLVM\bin\clang.exe' --version
 
-      - name: Install flutter
-        id: flutter
-        # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
-        # subosito only ships an x64 Windows SDK (Flutter's release manifest lists x64 only),
-        # so it installs x64 on both arches. The arm64 runner re-bootstraps Dart to arm64 in
-        # the next step.
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
-        with:
-          channel: "stable"
-          flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_WINDOWS_ARM_VERSION || env.FLUTTER_VERSION }}
-          architecture: x64
-
+      - name: Ensure unzip for Flutter SDK
+        shell: pwsh
+        run: |
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (Test-Path "$gitUsr\unzip.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value $gitUsr
+          } else {
+            choco install unzip -y --no-progress
+          }
+          unzip -v | Select-Object -First 1
       - name: Force arm64 Dart SDK + engine
         # The x64 SDK subosito installs bundles an x64 Dart with a matching engine-dart-sdk.stamp,
         # so update_dart_sdk.ps1 short-circuits (stamp matches -> return) and keeps x64 Dart;
@@ -584,6 +582,7 @@ jobs:
         if: ${{ matrix.job.arch == 'x86_64' }}
         shell: pwsh
         run: |
+          $env:PATH = "$env:FLUTTER_ROOT\bin;$env:PATH"
           flutter doctor -v
           flutter precache --windows
           $url = 'https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip'
