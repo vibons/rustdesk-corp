@@ -298,15 +298,18 @@ jobs:
           d['dependencies'] = [{'name': x, 'host': h} for x in ports for h in (True, False)]
           json.dump(d, open(p, 'w', encoding='utf-8'), indent=2, ensure_ascii=False)
           print('vcpkg.json limited to ' + ', '.join(ports))
-          # x86 aom fails with the runner's NASM (unrecognised -V/-q options).
-          # We only need its headers for bindgen, so build without assembly.
+          # x86 aom fails with the runner's NASM 3.01 (unsupported by aom 3.9.1).
+          # We only need its headers/libs for bindgen, so force the generic C
+          # target and drop the NASM/Perl acquisition calls.
           q = 'res/vcpkg/aom/portfile.cmake'
           c = open(q, encoding='utf-8').read()
-          if '-DENABLE_NASM=OFF' not in c:
-            c = c.replace('        -DENABLE_DOCS=OFF',
-                          '        -DENABLE_NASM=OFF\n        -DENABLE_DOCS=OFF', 1)
-            open(q, 'w', encoding='utf-8').write(c)
-          print('aom NASM disabled:', '-DENABLE_NASM=OFF' in c)
+          gen = 'if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")\n  set(aom_target_cpu "-DAOM_TARGET_CPU=generic")\nendif()\n'
+          if 'AOM_TARGET_CPU=generic")\nendif()' not in c.split('if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm"', 1)[-1]:
+            c = c.replace('if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm"', gen + 'if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm"', 1)
+          c = c.replace('vcpkg_find_acquire_program(NASM)', '# nasm disabled for x86')
+          c = c.replace('vcpkg_find_acquire_program(PERL)', '# perl disabled for x86')
+          open(q, 'w', encoding='utf-8').write(c)
+          print('aom generic-x86 patch:', '-DAOM_TARGET_CPU=generic' in c and 'vcpkg_find_acquire_program(NASM)' not in c)
           PY
       - name: Install vcpkg dependencies
         env:
