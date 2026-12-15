@@ -317,6 +317,15 @@ jobs:
           c = c.replace('vcpkg_add_to_path(${PERL_PATH})', '# vcpkg_add_to_path disabled for x86')
           open(q, 'w', encoding='utf-8').write(c)
           print('aom generic-x86 patch:', '-DAOM_TARGET_CPU=generic' in c and 'vcpkg_find_acquire_program(NASM)' not in c)
+          # upstream force-pushed reqwest and deleted the pinned 0.11.23 commit;
+          # repin to the still-existing v0.11.23 tag commit on the same fork.
+          lock = 'Cargo.lock'
+          s = open(lock, encoding='utf-8').read()
+          old_sha = '9cb758c9fb2f4edc62eb790acfd45a6a3da21ed3'
+          new_sha = '4f54ba732f80ccb89e50954a369d6e8bb46375f2'
+          s = s.replace(old_sha, new_sha)
+          open(lock, 'w', encoding='utf-8').write(s)
+          print('reqwest repinned:', old_sha not in s)
           PY
       - name: Install vcpkg dependencies
         env:
