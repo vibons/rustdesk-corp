@@ -298,6 +298,15 @@ jobs:
           d['dependencies'] = [{'name': x, 'host': h} for x in ports for h in (True, False)]
           json.dump(d, open(p, 'w', encoding='utf-8'), indent=2, ensure_ascii=False)
           print('vcpkg.json limited to ' + ', '.join(ports))
+          # x86 aom fails with the runner's NASM (unrecognised -V/-q options).
+          # We only need its headers for bindgen, so build without assembly.
+          q = 'res/vcpkg/aom/portfile.cmake'
+          c = open(q, encoding='utf-8').read()
+          if '-DENABLE_NASM=OFF' not in c:
+            c = c.replace('        -DENABLE_DOCS=OFF',
+                          '        -DENABLE_NASM=OFF\n        -DENABLE_DOCS=OFF', 1)
+            open(q, 'w', encoding='utf-8').write(c)
+          print('aom NASM disabled:', '-DENABLE_NASM=OFF' in c)
           PY
       - name: Install vcpkg dependencies
         env:
